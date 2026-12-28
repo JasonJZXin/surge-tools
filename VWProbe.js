@@ -23,13 +23,15 @@ function describe(){
 function run(r){
  const list=r['external-policies'];
  if(!Array.isArray(list)||!list.length)return done('没有读到订阅节点','请用 Surge iOS 6.0+，更新外部策略组后重试。');
- let queue=[],skipped=0;
+ const notice=/官[网網](?:最新)?(?:地址|域名|入口)?|最新(?:地址|域名|网址)|机场公告|機場公告|公告|订阅地址|訂閱地址|流量重置|剩[余餘]流量|套餐到期|到期时间|有效期至|客服[群号]|导航页|距离下次重置|如遇问题|https?:[\/][\/]|t[.]me\/|traffic left|expire date/i;
+ let queue=[],skipped=0,filtered=0;
  list.forEach(p=>{
+  if(notice.test(p.name||"")){filtered++;return}
   let i=groups.indexOf(p.group);
   if(i<0||!p.identifier){skipped++;return}
   queue.push({i,id:p.identifier,name:String(p.name||'未命名').replace(/[\r\n]/g,' ')});
  });
- if(!queue.length)return done('没有匹配的节点','请确认使用配套配置并完成订阅更新。');
+ if(!queue.length)return done('没有匹配的节点 · 过滤 '+filtered+'','请确认使用配套配置并完成订阅更新。');
  let index=0,running=0,results=[];
  function finish(){
  let misses=results.filter(x=>x.error),un=queue.length-results.length;
@@ -38,9 +40,11 @@ function run(r){
  let a=results.filter(x=>x.i===i);
  return labels[i]+' '+(a.length?count(a):'未测或为空');
  });
- let header=new Date().toISOString()+' UTC\n'+ctx+'\nHTTP 204 成功/已测 '+count(results)+'，未测 '+un+'，未识别 '+skipped;
- let detail=[header,...lines,'按订阅副本计数，接口版本为配置要求。'].concat(results.sort((a,b)=>a.i-b.i).map(x=>labels[x.i]+' | '+x.name+' | '+(x.error||x.ms+' ms'))).join('\n');
- let title='通过 '+count(results)+' · 失败 '+misses.length+(un?' · 未测 '+un:'');
+ let rescued=results.filter(x=>x.retry&&!x.error).length;
+ let stats='301 复测通过 '+rescued+'/'+results.filter(x=>x.retry).length+' · 过滤 '+filtered;
+ let header=stats+'\n'+new Date().toISOString()+' UTC\n'+ctx+'\nHTTP 204 成功/已测 '+count(results)+'，未测 '+un+'，未识别 '+skipped;
+ let detail=[header,...lines,'按订阅副本计数，接口版本为配置要求。'].concat(results.sort((a,b)=>a.i-b.i).map(x=>labels[x.i]+' | '+x.name+' | '+(x.retry?'HTTP 301 ('+x.first+' ms) → HTTPS ':'')+(x.error||x.ms+' ms'))).join('\n');
+ let title='V7 通过 '+count(results)+' · 失败 '+misses.length+(un?' · 未测 '+un:'');
  let missing=groups.filter((g,i)=>!results.some(x=>x.i===i));
  if(missing.length||skipped)title+=' · 覆盖不全';
  let preview=misses.slice(0,4).map(x=>x.name+' '+x.error);
@@ -48,7 +52,7 @@ function run(r){
  try{saved=$persistentStore.write(detail,'VWProbeReport');}catch(e){}
  try{$notification.post('Surge 节点测速',title,'点通知确认复制完整报告',{action:'clipboard',text:detail});}catch(e){}
  console.log(detail);
- done(title,[ctx,...lines,...preview,'点通知复制报告'+(saved?' · 已本机保存':'')].join('\n'));
+ done(title,[ctx,stats,...lines,...preview,'点通知复制报告'+(saved?' · 已本机保存':'')].join('\n'));
  }
  function pump(){
  if(completed)return;
@@ -57,12 +61,21 @@ function run(r){
  function reply(err,res){
  let msg=String(err||'');
  x.ms=Date.now()-t;
+ if(!err&&res&&Number(res.status)===301&&!x.retry){
+  x.retry=true;x.first=x.ms;t=Date.now();
+  // Never follow an untrusted Location. Recheck the same policy over TLS.
+  request('https://www.gstatic.com/generate_204');
+  return;
+ }
  if(err)x.error=/dns|resolv|lookup/i.test(msg)?'解析异常':/timed? ?out|timeout|超时/i.test(msg)?'超时':'请求失败';
  else if(!res||Number(res.status)!==204)x.error='HTTP '+(res&&res.status||'无响应');
  results.push(x);running--;pump();
  }
- try{$httpClient.get({url,policy:x.id,timeout:10,'auto-redirect':false,'auto-cookie':false},reply)}
+ function request(target){
+ try{$httpClient.get({url:target,policy:x.id,timeout:10,'auto-redirect':false,'auto-cookie':false},reply)}
  catch(e){reply('request failed')}
+ }
+ request(url);
  }
  if(!running&&!completed)finish();
  }
